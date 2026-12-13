@@ -63,7 +63,7 @@ The three screenshots in this repository are real JPEGs, captured from the dashb
 | File | What it is |
 |---|---|
 | `main.ts` | Entry point: reads the snapshot, scores, writes the output. |
-| `lib/model.ts` | The radar-5 model, the board builder and the dashboard data. |
+| `lib/model.ts` | The radar-6 model, the board builder and the dashboard data. |
 | `vendor/makefun-board.ts` | The official make.fun board library, copied verbatim. |
 | `dashboard/` | The static page: `index.html`, `app.css`, `app.js`. |
 | `screenshots/` | The three views, real JPEGs (see above). |

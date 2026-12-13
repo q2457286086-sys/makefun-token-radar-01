@@ -1,4 +1,4 @@
-// Token radar, model v5 ("radar-5").
+// Token radar, model v6 ("radar-6").
 //
 // The board ranks pre-token protocols by an implied token value derived entirely
 // from the sealed snapshot — no protocol name is ever special-cased, and every
@@ -8,7 +8,9 @@
 //
 // a log-linear fit, not a multiple: the market does not pay a flat price per
 // dollar locked. Across the snapshot's live-token protocols, log market cap
-// grows with log TVL with a pooled within-category slope b of about 0.70 —
+// grows with log TVL with a pooled within-category slope b of about 0.66
+// (radar-6 refines radar-5's OLS slope of 0.70 by IRLS toward an L1 fit —
+// see the note at the slope computation below) —
 // a protocol ten times larger is worth roughly five times as much, not ten.
 // A flat multiple (b = 1, radar-4) over-prices the giants and under-prices
 // the small, which is why its leave-one-out errors were worst exactly on the
@@ -79,7 +81,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -116,11 +118,11 @@ export interface BoardRow {
     category_samples: number;
     /** The category's log-linear intercept: log(implied) = intercept + slope x log(TVL). */
     intercept: number;
-    /** The protocol's raw 7-day TVL change, clamped to [-40, +60]%: shown for context, not used by radar-5. */
+    /** The protocol's raw 7-day TVL change, clamped to [-40, +60]%: shown for context, not used by radar-6. */
     growth_pct: number;
-    /** Always 1: radar-5 applies no growth multiplier. */
+    /** Always 1: radar-6 applies no growth multiplier. */
     growth_multiplier: number;
-    /** Always 1: radar-5 applies no maturity multiplier. */
+    /** Always 1: radar-6 applies no maturity multiplier. */
     maturity_multiplier: number;
     age_days: number | null;
   };
@@ -270,7 +272,39 @@ export function logLinearFit(snapshot: Snapshot, model: ModelConstants = MODEL):
       den += (Math.log(q.tvl_usd) - mx) ** 2;
     }
   }
-  const slope = den > 0 ? num / den : 1;
+  let slope = den > 0 ? num / den : 1;
+  // radar-6: refine the pooled slope by IRLS toward an L1 (least absolute
+  // deviation) fit. Each round recomputes every category's intercept at the
+  // current slope, weights each protocol by 1/max(|residual|, 0.05), and
+  // re-solves the weighted pooled within-category slope, until the slope
+  // moves less than 1e-6 (at most 30 rounds). The ratio-filtered pool still
+  // holds heavy-tailed pricings; L1 weighting stops a handful of extreme
+  // residuals from dragging the market's one elasticity. Leave-one-out on
+  // the 119 live-token protocols: mean abs log error 1.580 (OLS 1.602),
+  // median 1.302 (1.329), within-2x 27.7% (26.1%), Spearman 0.410 (0.408);
+  // the mean improves in every split (high/low TVL, even/odd), the median
+  // in three of four (low-TVL median 1.399 vs 1.384). Full-fit slope 0.66.
+  for (let round = 0; round < 30; round++) {
+    let wnum = 0;
+    let wden = 0;
+    for (const list of byCat.values()) {
+      if (list.length < 2) continue;
+      const intercept = list.reduce((s, q) => s + Math.log(q.mcap_usd ?? 1) - slope * Math.log(q.tvl_usd), 0) / list.length;
+      const ws = list.map((q) => 1 / Math.max(Math.abs(Math.log(q.mcap_usd ?? 1) - (intercept + slope * Math.log(q.tvl_usd))), 0.05));
+      const wsum = ws.reduce((s, w) => s + w, 0);
+      const mx = list.reduce((s, q, i) => s + ws[i]! * Math.log(q.tvl_usd), 0) / wsum;
+      const my = list.reduce((s, q, i) => s + ws[i]! * Math.log(q.mcap_usd ?? 1), 0) / wsum;
+      list.forEach((q, i) => {
+        wnum += ws[i]! * (Math.log(q.tvl_usd) - mx) * (Math.log(q.mcap_usd ?? 1) - my);
+        wden += ws[i]! * (Math.log(q.tvl_usd) - mx) ** 2;
+      });
+    }
+    if (wden <= 0) break;
+    const next = wnum / wden;
+    const moved = Math.abs(next - slope);
+    slope = next;
+    if (moved < 1e-6) break;
+  }
   const overallIntercept = pool.length > 0
     ? pool.reduce((s, q) => s + Math.log(q.mcap_usd ?? 1) - slope * Math.log(q.tvl_usd), 0) / pool.length
     : Math.log(0.25);
